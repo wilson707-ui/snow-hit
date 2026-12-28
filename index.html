@@ -7,15 +7,15 @@
 <style>
   html, body { margin:0; height:100%; overflow:hidden; background:#1a1a1a; font:18px Tahoma, sans-serif; color:#eee; user-select:none; -webkit-user-select:none; }
   canvas { display:block; width:100%; height:100%; touch-action:none; }
-  #pad { position:fixed; bottom:16px; left:16px; display:flex; gap:12px; direction:ltr; }
-  #pad button { width:68px; height:68px; font-size:26px; border-radius:50%; border:0; background:#ffffff33; color:#fff; touch-action:none; }
+  #stick { position:fixed; bottom:20px; left:20px; width:120px; height:120px; border-radius:50%; background:#ffffff22; border:2px solid #ffffff44; touch-action:none; }
+  #knob { position:absolute; left:33px; top:33px; width:52px; height:52px; border-radius:50%; background:#ffffffcc; box-shadow:0 4px 10px #0008; pointer-events:none; }
   #lobby { position:fixed; inset:0; display:flex; flex-direction:column; gap:12px; align-items:center; justify-content:center; background:#1a1a1aee; text-align:center; }
   #lobby button, #lobby input { font:inherit; padding:10px 22px; border-radius:12px; border:0; text-align:center; }
 </style>
 </head>
 <body>
 <canvas id="c"></canvas>
-<div id="pad"><button id="left">◀</button><button id="right">▶</button><button id="jump">▲</button></div>
+<div id="stick"><div id="knob"></div></div>
 <div id="lobby">
   <h1>حرب الثلج</h1>
   <button id="host">افتح غرفة</button>
@@ -90,9 +90,14 @@ function update(dt) {
   if (!playing) return;
   cool -= dt;
 
-  const move = (keys.right ? 1 : 0) - (keys.left ? 1 : 0);
-  me.x = Math.max(30, Math.min(440, me.x + move * 260 * dt));
-  if (move) me.walk += dt * 12;
+  const move = (keys.right ? 1 : 0) - (keys.left ? 1 : 0) || ax;
+  me.vx = (me.vx || 0) + (move * 280 - (me.vx || 0)) * Math.min(1, dt * 12);
+  me.x = Math.max(30, Math.min(440, me.x + me.vx * dt));
+  me.walk += me.vx * dt * 0.06;
+  if (foe.tx !== undefined) {
+    const k = Math.min(1, dt * 15);
+    foe.x += (foe.tx - foe.x) * k; foe.y += (foe.ty - foe.y) * k;
+  }
   if (keys.jump && me.y >= FLOOR) me.vy = -430;
   me.vy += G * dt;
   me.y = Math.min(FLOOR, me.y + me.vy * dt);
@@ -141,9 +146,36 @@ function line(color, width, ...pts) {
   x.stroke();
 }
 
+function shadow(px, w, height) {
+  const k = Math.max(0.35, 1 - height / 300);
+  x.fillStyle = `rgba(30,45,80,${0.35 * k})`;
+  x.beginPath(); x.ellipse(px, FLOOR + 6, w * k, 6 * k, 0, 0, 7); x.fill();
+}
+
+function scenery() {
+  const sky = x.createLinearGradient(0, 0, 0, FLOOR);
+  sky.addColorStop(0, '#0b1230'); sky.addColorStop(1, '#4a5f8f');
+  x.fillStyle = sky; x.fillRect(-OX / S, -OY / S, W / S, H / S);
+  x.save(); x.shadowColor = '#cfe0ff'; x.shadowBlur = 30;
+  circle(870, 110, 28, '#eef3ff'); x.restore();
+  [['#33456f', 290], ['#26365a', 345]].forEach(([color, top], n) => {
+    x.fillStyle = color; x.beginPath(); x.moveTo(0, FLOOR);
+    for (let i = 0; i <= 1000; i += 125) x.quadraticCurveTo(i + 30, top - 50 * Math.sin(i + n * 2), i + 125, top + 30);
+    x.lineTo(1000, FLOOR); x.fill();
+  });
+  x.fillStyle = '#16233f';
+  [40, 110, 300, 660, 890, 960].forEach((px, n) => {
+    for (let i = 0; i < 3; i++) {
+      const y = FLOOR - i * 24, w = 30 - i * 7, h = 42 + (n % 2) * 8;
+      x.beginPath(); x.moveTo(px - w, y); x.lineTo(px, y - h); x.lineTo(px + w, y); x.fill();
+    }
+  });
+}
+
 function person(p, coat) {
   x.save(); x.translate(p.x, p.y); x.scale(p.face, 1);
   const step = Math.sin(p.walk) * 10;
+  x.translate(0, -Math.abs(Math.cos(p.walk)) * 2);
   line('#56688f', 10, 0, -32, -8 + step, -4);
   line('#56688f', 10, 0, -32, 8 - step, -4);
   line(coat, 24, 0, -36, 0, -60);
@@ -161,13 +193,19 @@ function draw() {
   x.fillStyle = '#1a1a1a'; x.fillRect(0, 0, W, H);
   x.save(); x.translate(OX, OY); x.scale(S, S);
   flakes.forEach(f => circle(f.x, f.y, f.r, '#ffffff77'));
-  x.fillStyle = '#eeeeec';
+  scenery();
+  const snow = x.createLinearGradient(0, FLOOR - 70, 0, 500);
+  snow.addColorStop(0, '#ffffff'); snow.addColorStop(1, '#9fb4d8');
+  shadow(500, 42, 0);
+  x.fillStyle = snow;
   x.beginPath(); x.roundRect(0, FLOOR - 6, 1000, 90, 18); x.fill();
   x.beginPath(); x.roundRect(478, FLOOR - 70, 44, 76, 20); x.fill();
   if (me) {
+    [me, foe].forEach(p => shadow(p.x, 26, FLOOR - p.y));
+    balls.forEach(b => shadow(b.x, 11, FLOOR - b.y));
     person(me, '#ff8a65');
     person(foe, '#8ab4ff');
-    balls.forEach(b => circle(b.x, b.y, 11, '#fff'));
+    balls.forEach(b => { circle(b.x, b.y, 11, '#c3d3ee'); circle(b.x - 2, b.y - 3, 8, '#fff'); });
     puffs.forEach(q => circle(q.x, q.y, q.r, '#fff'));
     x.fillStyle = '#eee'; x.font = '26px Tahoma'; x.textAlign = 'center';
     x.fillText('أنت ' + '❤'.repeat(Math.max(0, me.hp)), 170, 40);
@@ -178,11 +216,22 @@ function draw() {
 }
 
 // التحكم
-['left', 'right', 'jump'].forEach(k => {
-  const b = $(k);
-  b.addEventListener('pointerdown', e => { e.preventDefault(); keys[k] = true; });
-  ['pointerup', 'pointercancel', 'pointerleave'].forEach(n => b.addEventListener(n, () => keys[k] = false));
-});
+const stick = $('stick'), knob = $('knob');
+let joy = null, ax = 0;
+function steer(e) {
+  const r = stick.getBoundingClientRect();
+  let dx = e.clientX - r.left - r.width / 2, dy = e.clientY - r.top - r.height / 2;
+  const k = Math.min(1, 40 / (Math.hypot(dx, dy) || 1));
+  dx *= k; dy *= k;
+  knob.style.transform = `translate(${dx}px, ${dy}px)`;
+  ax = dx / 40;
+  keys.jump = dy < -26; // ادفع لفوگ حتى تگمز
+}
+stick.addEventListener('pointerdown', e => { joy = e.pointerId; stick.setPointerCapture(joy); steer(e); });
+stick.addEventListener('pointermove', e => { if (e.pointerId === joy) steer(e); });
+['pointerup', 'pointercancel'].forEach(n => stick.addEventListener(n, () => {
+  joy = null; ax = 0; keys.jump = false; knob.style.transform = '';
+}));
 const keyMap = { ArrowLeft: 'left', KeyA: 'left', ArrowRight: 'right', KeyD: 'right', ArrowUp: 'jump', KeyW: 'jump', Space: 'jump' };
 addEventListener('keydown', e => { if (keyMap[e.code]) keys[keyMap[e.code]] = true; });
 addEventListener('keyup', e => { if (keyMap[e.code]) keys[keyMap[e.code]] = false; });
@@ -196,7 +245,7 @@ function setup(c) {
   c.on('data', d => {
     if (d.type === 'again') return start();
     if (!playing) return;
-    if (d.type === 'pos') Object.assign(foe, { x: 1000 - d.x, y: d.y, walk: d.walk });
+    if (d.type === 'pos') Object.assign(foe, { tx: 1000 - d.x, ty: d.y, walk: d.walk });
     if (d.type === 'ball') { foe.arm = 0.25; balls.push({ x: 1000 - d.x, y: d.y, vx: -d.vx, vy: d.vy, mine: false }); }
     if (d.type === 'hp') { foe.hp = d.hp; if (foe.hp <= 0) finish('فزت! 🎉'); }
   });
