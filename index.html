@@ -23,6 +23,8 @@
   <button id="join">ادخل الغرفة</button>
   <button id="solo">تدرب وحدك</button>
   <button id="again" hidden>جولة جديدة</button>
+  <label>لون ملابسك <input type="color" id="color" value="#ff8a65"></label>
+  <label>صورة شخصيتك (اختياري) <input type="file" id="pic" accept="image/*"></label>
   <p id="status"></p>
 </div>
 <script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
@@ -45,7 +47,57 @@ function resize() {
   OX = (W - 1000 * S) / 2; OY = (H - 500 * S) / 2;
 }
 
+// الأصوات
+let audio;
+function tone(freq, time, type = 'sine', delay = 0, end = freq / 2) {
+  if (!audio) return;
+  const o = audio.createOscillator(), g = audio.createGain(), t = audio.currentTime + delay;
+  o.type = type;
+  o.frequency.setValueAtTime(freq, t);
+  o.frequency.exponentialRampToValueAtTime(end, t + time);
+  g.gain.setValueAtTime(0.15, t);
+  g.gain.exponentialRampToValueAtTime(0.001, t + time);
+  o.connect(g).connect(audio.destination);
+  o.start(t); o.stop(t + time);
+}
+addEventListener('pointerdown', () => {
+  if (!audio && globalThis.AudioContext) audio = new AudioContext();
+  audio?.resume();
+});
+
+// شكل الشخصية
+const look = { color: '#ff8a65', img: null, data: null };
+const foeLook = { color: '#8ab4ff', img: null };
+const sendLook = () => send({ type: 'look', color: look.color, img: look.data });
+function loadImg(target, src) {
+  if (typeof src !== 'string' || !src.startsWith('data:image/')) return;
+  const i = new Image();
+  i.onload = () => target.img = i;
+  i.src = src;
+}
+$('color').oninput = e => look.color = e.target.value;
+$('pic').onchange = e => {
+  const file = e.target.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    const i = new Image();
+    i.onload = () => {
+      const c = document.createElement('canvas'), k = 160 / Math.max(i.width, i.height);
+      c.width = i.width * k; c.height = i.height * k;
+      c.getContext('2d').drawImage(i, 0, 0, c.width, c.height);
+      look.data = c.toDataURL('image/png');
+      loadImg(look, look.data);
+    };
+    i.src = reader.result;
+  };
+  reader.readAsDataURL(file);
+};
+
+let wall = 70, gifts = [], giftTime = 6, aim = null, host = false;
+
 function start() {
+  wall = 70; gifts = []; giftTime = 6; aim = null;
   me = { x: 150, y: FLOOR, vy: 0, hp: 5, face: 1, walk: 0, arm: 0 };
   foe = { x: 850, y: FLOOR, vy: 0, hp: 5, face: -1, walk: 0, arm: 0 };
   balls = []; puffs = []; playing = true;
@@ -66,29 +118,63 @@ function burst(px, py) {
   for (let i = 0; i < 16; i++) puffs.push({ x: px, y: py, vx: rand(-220, 220), vy: rand(-260, 60), r: rand(2, 6), life: rand(0.3, 0.7) });
 }
 
-function throwBall(tx, ty) {
+function throwBall(tx, ty, power = 0) {
   if (!playing || cool > 0) return;
-  cool = 0.5; me.arm = 0.25;
+  cool = 0.4 + power * 0.8; me.arm = 0.25;
   const T = 0.75, sx = me.x + 20, sy = me.y - 70;
-  const b = { x: sx, y: sy, mine: true,
-    vx: Math.max(150, Math.min(1100, (tx - sx) / T)),
-    vy: Math.max(-800, Math.min(400, (ty - sy) / T - G * T / 2)) };
-  balls.push(b);
-  send({ type: 'ball', x: b.x, y: b.y, vx: b.vx, vy: b.vy });
+  const vx = Math.max(150, Math.min(1100, (tx - sx) / T));
+  const vy = Math.max(-800, Math.min(400, (ty - sy) / T - G * T / 2));
+  const spread = me.triple > 0 ? [0.85, 1, 1.15] : [1];
+  if (me.triple > 0) me.triple--;
+  spread.forEach(k => {
+    const b = { x: sx, y: sy, vx: vx * k, vy, p: power };
+    balls.push({ ...b, mine: true });
+    send({ type: 'ball', ...b });
+  });
+  tone(500, 0.15, 'triangle');
 }
 
 const touches = (b, p) => Math.abs(b.x - p.x) < 24 && b.y > p.y - 100 && b.y < p.y;
 
-function hurt(p) {
-  p.hp--;
+function hurt(p, dmg) {
+  if (p.shield) { p.shield = false; tone(900, 0.2); return; }
+  p.hp -= dmg;
   if (p === me) send({ type: 'hp', hp: me.hp });
-  if (p.hp <= 0) finish(p === me ? 'خسرت 😅' : 'فزت! 🎉');
+  if (p.hp <= 0) end(p !== me);
+}
+
+function end(won) {
+  (won ? [523, 659, 784] : [400, 300, 200]).forEach((f, i) => tone(f, 0.3, 'square', i * 0.18, f));
+  finish(won ? 'فزت! 🎉' : 'خسرت 😅');
+}
+
+// هدايا تنزل بنصك
+function updateGifts(dt) {
+  giftTime -= dt;
+  if (giftTime <= 0) {
+    giftTime = rand(8, 13);
+    gifts.push({ x: rand(50, 420), y: -20, type: ['heart', 'triple', 'shield'][Math.floor(rand(0, 3))], life: 9 });
+  }
+  gifts = gifts.filter(g => {
+    g.y = Math.min(FLOOR - 16, g.y + 110 * dt);
+    g.life -= dt;
+    if (Math.abs(g.x - me.x) < 32 && g.y > me.y - 110) {
+      if (g.type === 'heart') { me.hp = Math.min(5, me.hp + 1); send({ type: 'hp', hp: me.hp }); }
+      if (g.type === 'triple') me.triple = 3;
+      if (g.type === 'shield') me.shield = true;
+      tone(600, 0.25, 'sine', 0, 1200);
+      return false;
+    }
+    return g.life > 0;
+  });
 }
 
 function update(dt) {
   flakes.forEach(f => { f.y += f.v * dt; if (f.y > 500) f.y = 0; });
   if (!playing) return;
   cool -= dt;
+  updateGifts(dt);
+  if (!playing) return;
 
   const move = (keys.right ? 1 : 0) - (keys.left ? 1 : 0) || ax;
   me.vx = (me.vx || 0) + (move * 280 - (me.vx || 0)) * Math.min(1, dt * 12);
@@ -114,19 +200,22 @@ function update(dt) {
     }
   } else if ((netTime -= dt) <= 0) {
     netTime = 0.05;
-    send({ type: 'pos', x: me.x, y: me.y, walk: me.walk });
+    send({ type: 'pos', x: me.x, y: me.y, walk: me.walk, shield: !!me.shield, wall: host ? wall : undefined });
   }
 
   balls = balls.filter(b => {
     if (!playing) return false;
     b.vy += G * dt; b.x += b.vx * dt; b.y += b.vy * dt;
     // حائط الثلج بالنص
-    if (b.y > FLOOR || (Math.abs(b.x - 500) < 22 && b.y > FLOOR - 70)) { burst(b.x, b.y); return false; }
+    if (b.y > FLOOR || (wall > 0 && Math.abs(b.x - 500) < 22 && b.y > FLOOR - wall)) {
+      if (b.y <= FLOOR) wall = Math.max(0, wall - 7 - (b.p || 0) * 12);
+      burst(b.x, b.y); tone(160, 0.1); return false;
+    }
     const target = b.mine ? foe : me;
     if (touches(b, target)) {
-      burst(b.x, b.y);
+      burst(b.x, b.y); tone(220, 0.2, 'sawtooth');
       // كل لاعب يحسب إصابته، وبالتدريب نحسب للاثنين
-      if (!b.mine || solo) hurt(target);
+      if (!b.mine || solo) hurt(target, b.p > 0.8 ? 2 : 1);
       return false;
     }
     return b.x > -50 && b.x < 1050;
@@ -172,8 +261,14 @@ function scenery() {
   });
 }
 
-function person(p, coat) {
+function person(p, style) {
+  const coat = style.color;
+  if (p.shield) { x.fillStyle = '#8ad8ff44'; x.beginPath(); x.arc(p.x, p.y - 55, 66, 0, 7); x.fill(); }
   x.save(); x.translate(p.x, p.y); x.scale(p.face, 1);
+  if (style.img) {
+    const h = 112, w = Math.min(100, h * style.img.width / style.img.height);
+    x.drawImage(style.img, -w / 2, -h, w, h); x.restore(); return;
+  }
   const step = Math.sin(p.walk) * 10;
   x.translate(0, -Math.abs(Math.cos(p.walk)) * 2);
   line('#56688f', 10, 0, -32, -8 + step, -4);
@@ -199,18 +294,28 @@ function draw() {
   shadow(500, 42, 0);
   x.fillStyle = snow;
   x.beginPath(); x.roundRect(0, FLOOR - 6, 1000, 90, 18); x.fill();
-  x.beginPath(); x.roundRect(478, FLOOR - 70, 44, 76, 20); x.fill();
+  if (wall > 0) { x.beginPath(); x.roundRect(478, FLOOR - wall, 44, wall + 6, Math.min(20, wall / 2)); x.fill(); }
   if (me) {
     [me, foe].forEach(p => shadow(p.x, 26, FLOOR - p.y));
     balls.forEach(b => shadow(b.x, 11, FLOOR - b.y));
-    person(me, '#ff8a65');
-    person(foe, '#8ab4ff');
+    person(me, look);
+    person(foe, foeLook);
+    gifts.forEach(g => {
+      circle(g.x, g.y, 16, '#ffd166');
+      x.font = '20px Tahoma'; x.textAlign = 'center'; x.fillStyle = '#222';
+      x.fillText({ heart: '❤', triple: '3', shield: '🛡' }[g.type], g.x, g.y + 7);
+    });
+    if (aim) {
+      const c = Math.min(1, (prev - aim.t) / 1000);
+      x.strokeStyle = c > 0.8 ? '#ff6b6b' : '#ffd166'; x.lineWidth = 6;
+      x.beginPath(); x.arc(me.x, me.y - 135, 14, 0, c * 6.28); x.stroke();
+    }
     balls.forEach(b => { circle(b.x, b.y, 11, '#c3d3ee'); circle(b.x - 2, b.y - 3, 8, '#fff'); });
     puffs.forEach(q => circle(q.x, q.y, q.r, '#fff'));
     x.fillStyle = '#eee'; x.font = '26px Tahoma'; x.textAlign = 'center';
     x.fillText('أنت ' + '❤'.repeat(Math.max(0, me.hp)), 170, 40);
     x.fillText('الخصم ' + '❤'.repeat(Math.max(0, foe.hp)), 830, 40);
-    x.fillText('اضغط على مكان حتى ترمي عليه', 500, 90);
+    x.fillText('اضغط وطوّل حتى تشحن، وفك حتى ترمي', 500, 90);
   }
   x.restore();
 }
@@ -235,19 +340,34 @@ stick.addEventListener('pointermove', e => { if (e.pointerId === joy) steer(e); 
 const keyMap = { ArrowLeft: 'left', KeyA: 'left', ArrowRight: 'right', KeyD: 'right', ArrowUp: 'jump', KeyW: 'jump', Space: 'jump' };
 addEventListener('keydown', e => { if (keyMap[e.code]) keys[keyMap[e.code]] = true; });
 addEventListener('keyup', e => { if (keyMap[e.code]) keys[keyMap[e.code]] = false; });
-cv.addEventListener('pointerdown', e => throwBall((e.clientX - OX) / S, (e.clientY - OY) / S));
+const at = e => ({ x: (e.clientX - OX) / S, y: (e.clientY - OY) / S });
+cv.addEventListener('pointerdown', e => {
+  if (playing && !aim) { aim = { id: e.pointerId, t: performance.now() }; cv.setPointerCapture(e.pointerId); }
+});
+cv.addEventListener('pointerup', e => {
+  if (!aim || e.pointerId !== aim.id) return;
+  const p = at(e);
+  throwBall(p.x, p.y, Math.min(1, (performance.now() - aim.t) / 1000));
+  aim = null;
+});
+cv.addEventListener('pointercancel', () => aim = null);
 
 // الاتصال: كل لاعب يشوف نفسه على اليسار
 function setup(c) {
   conn = c; solo = false;
-  c.on('open', start);
+  c.on('open', () => { start(); sendLook(); });
   c.on('close', () => { finish('انقطع الاتصال، حدّث الصفحة'); $('again').hidden = true; });
   c.on('data', d => {
     if (d.type === 'again') return start();
+    if (d.type === 'look') {
+      if (/^#[0-9a-f]{6}$/i.test(d.color)) foeLook.color = d.color;
+      return loadImg(foeLook, d.img);
+    }
     if (!playing) return;
-    if (d.type === 'pos') Object.assign(foe, { tx: 1000 - d.x, ty: d.y, walk: d.walk });
-    if (d.type === 'ball') { foe.arm = 0.25; balls.push({ x: 1000 - d.x, y: d.y, vx: -d.vx, vy: d.vy, mine: false }); }
-    if (d.type === 'hp') { foe.hp = d.hp; if (foe.hp <= 0) finish('فزت! 🎉'); }
+    if (d.type === 'pos') Object.assign(foe, { tx: 1000 - d.x, ty: d.y, walk: d.walk, shield: d.shield });
+    if (d.type === 'pos' && d.wall !== undefined) wall = d.wall;
+    if (d.type === 'ball') { foe.arm = 0.25; balls.push({ x: 1000 - d.x, y: d.y, vx: -d.vx, vy: d.vy, p: d.p, mine: false }); }
+    if (d.type === 'hp') { foe.hp = d.hp; if (foe.hp <= 0) end(true); }
   });
 }
 
@@ -260,6 +380,7 @@ function makePeer(id) {
 }
 
 $('host').onclick = () => {
+  host = true;
   const code = String(Math.floor(rand(1000, 10000)));
   if (!makePeer('dream-snow2-' + code)) return;
   $('status').textContent = 'لحظة...';
@@ -267,6 +388,7 @@ $('host').onclick = () => {
   peer.on('connection', c => { if (!conn || !conn.open) setup(c); });
 };
 $('join').onclick = () => {
+  host = false;
   if (!makePeer()) return;
   $('status').textContent = 'دا يتصل...';
   peer.on('open', () => setup(peer.connect('dream-snow2-' + $('code').value.trim())));
