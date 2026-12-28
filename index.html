@@ -8,10 +8,21 @@
   html, body { margin:0; height:100%; overflow:hidden; background:#1a1a1a; }
   canvas { display:block; width:100%; height:100%; touch-action:none; cursor:grab; }
   canvas:active { cursor:grabbing; }
+  #lobby { position:fixed; inset:0; display:flex; flex-direction:column; gap:14px; align-items:center; justify-content:center; background:#1a1a1aee; color:#eee; font:18px Tahoma, sans-serif; text-align:center; }
+  #lobby button, #lobby input { font:inherit; padding:10px 22px; border-radius:12px; border:0; text-align:center; }
 </style>
 </head>
 <body>
 <canvas id="c"></canvas>
+<div id="lobby">
+  <h1>حرب الثلج</h1>
+  <button id="host">افتح غرفة</button>
+  <input id="code" inputmode="numeric" maxlength="4" placeholder="كود الغرفة">
+  <button id="join">ادخل الغرفة</button>
+  <button id="again" hidden>جولة جديدة</button>
+  <p id="status"></p>
+</div>
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
 <script>
 const cv = document.getElementById('c'), x = cv.getContext('2d');
 const COL = 4, MAX = 45;
@@ -94,6 +105,11 @@ function drawBall(b) {
 
 cv.addEventListener('pointerdown', e => {
   const px = e.clientX, py = e.clientY;
+  if (Math.hypot(px - meX(), py - meY()) < 28) {
+    dragMe = e.pointerId;
+    cv.setPointerCapture(e.pointerId);
+    return;
+  }
   let i = balls.findIndex(b => Math.hypot(b.x - px, b.y - py) < b.r + 18);
   held = i >= 0 ? balls.splice(i, 1)[0] : { x: px, y: py, r: 7 };
   Object.assign(held, { x: px, y: py, vx: 0, vy: 0, t: e.timeStamp });
@@ -103,6 +119,7 @@ cv.addEventListener('pointerdown', e => {
 });
 
 cv.addEventListener('pointermove', e => {
+  if (e.pointerId === dragMe) { me = e.clientX; return; }
   if (!held) return;
   const dt = Math.max((e.timeStamp - held.t) / 1000, 0.008);
   held.vx = held.vx * 0.4 + (e.clientX - held.x) / dt * 0.6;
@@ -114,6 +131,7 @@ cv.addEventListener('pointermove', e => {
 });
 
 function release(e) {
+  if (e.pointerId === dragMe) { dragMe = null; return; }
   if (!held) return;
   if (e.timeStamp - held.t > 100) held.vx = held.vy = 0;
   held.vx = Math.max(-900, Math.min(900, held.vx));
@@ -125,60 +143,118 @@ cv.addEventListener('pointerup', release);
 cv.addEventListener('pointercancel', release);
 addEventListener('resize', resize);
 
-// الكائنات
-let targets = [], puffs = [], score = 0, wait = 0;
+// حرب الثلج
+const $ = id => document.getElementById(id);
+let peer, conn, playing = false, hp = 5, foe = 5, incoming = [], puffs = [], dragMe = null, me = null;
 
-function spawnTarget() {
-  const dir = Math.random() < 0.5 ? 1 : -1;
-  targets.push({ x: dir > 0 ? -30 : W + 30, y: rand(Math.max(70, box.y - 230), box.y - 75),
-    v: dir * rand(40, 90), p: rand(0, 7), r: 22,
-    color: ['#ff8a65', '#7ed6a5', '#8ab4ff', '#ffd166'][Math.floor(rand(0, 4))] });
+const sendLine = () => box.y - 200;
+const meX = () => Math.max(box.x + 24, Math.min(box.x + box.w - 24, me ?? W / 2));
+const meY = () => surface(meX()) - 18;
+const send = data => { if (conn && conn.open) conn.send(data); };
+const say = text => $('status').textContent = text;
+
+function start() {
+  hp = foe = 5; incoming = []; puffs = []; playing = true;
+  $('lobby').style.display = 'none';
 }
 
-function updateTargets(dt) {
-  wait -= dt;
-  if (wait <= 0 && targets.length < 4) { spawnTarget(); wait = 1.2; }
-  targets = targets.filter(c => {
-    c.x += c.v * dt;
-    c.cy = c.y + Math.sin(time * 3 + c.p) * 12;
-    // إصابة: فقط كرة مرمية وسريعة
-    const i = balls.findIndex(b => Math.hypot(b.vx || 0, b.vy || 0) > 150 &&
-      Math.hypot(b.x - c.x, b.y - c.cy) < b.r + c.r);
-    if (i >= 0) {
-      balls.splice(i, 1);
-      score++;
-      for (let k = 0; k < 18; k++) puffs.push({ x: c.x, y: c.cy, vx: rand(-220, 220),
-        vy: rand(-260, 80), r: rand(2, 7), life: rand(0.4, 0.9),
-        color: k % 3 ? '#eeeeec' : c.color });
+function finish(text) {
+  playing = false;
+  $('lobby').style.display = 'flex';
+  $('host').hidden = $('join').hidden = $('code').hidden = true;
+  $('again').hidden = false;
+  say(text);
+}
+
+function setup(c) {
+  conn = c;
+  c.on('open', start);
+  c.on('close', () => { finish('انقطع الاتصال، حدّث الصفحة'); $('again').hidden = true; });
+  c.on('data', d => {
+    if (d.type === 'ball' && playing) incoming.push({ x: box.x + d.x * box.w, y: -40,
+      vx: d.vx * box.w, vy: 120, r: d.r });
+    if (d.type === 'hp') { foe = d.hp; if (foe <= 0) finish('فزت! 🎉'); }
+    if (d.type === 'again') start();
+  });
+}
+
+function makePeer(id) {
+  if (typeof Peer === 'undefined') return say('ما تحملت مكتبة الاتصال، تأكد من النت');
+  peer?.destroy();
+  peer = new Peer(id);
+  peer.on('error', () => say('ما صار الاتصال. تأكد من الكود وحاول مرة ثانية'));
+  return peer;
+}
+
+$('host').onclick = () => {
+  const code = String(Math.floor(rand(1000, 10000)));
+  if (!makePeer('dream-snow-' + code)) return;
+  say('لحظة...');
+  peer.on('open', () => say('الكود: ' + code + ' (دزه لصاحبك وانتظر)'));
+  peer.on('connection', c => { if (!conn || !conn.open) setup(c); });
+};
+
+$('join').onclick = () => {
+  if (!makePeer()) return;
+  say('دا يتصل...');
+  peer.on('open', () => setup(peer.connect('dream-snow-' + $('code').value.trim())));
+};
+
+$('again').onclick = () => { send({ type: 'again' }); start(); };
+
+function burstAt(px, py) {
+  for (let k = 0; k < 16; k++) puffs.push({ x: px, y: py, vx: rand(-200, 200),
+    vy: rand(-250, 60), r: rand(2, 6), life: rand(0.3, 0.8) });
+}
+
+function updateWar(dt) {
+  // الكرة اللي تعبر الخط لفوگ تروح للخصم
+  balls = balls.filter(b => {
+    if (!playing || !(b.vy < -100 && b.y < sendLine())) return true;
+    send({ type: 'ball', x: Math.max(0, Math.min(1, (b.x - box.x) / box.w)),
+      vx: b.vx / box.w * 0.4, r: Math.min(30, b.r) });
+    return false;
+  });
+  incoming = incoming.filter(b => {
+    b.vy += 250 * dt; b.x += b.vx * dt; b.y += b.vy * dt;
+    if (playing && Math.hypot(b.x - meX(), b.y - meY()) < b.r + 18) {
+      hp--;
+      burstAt(b.x, b.y);
+      send({ type: 'hp', hp });
+      if (hp <= 0) finish('خسرت 😅');
       return false;
     }
-    return c.x > -40 && c.x < W + 40;
+    if (b.x >= box.x && b.x <= box.x + box.w && b.y >= surface(b.x)) {
+      addSnow(b.x, Math.PI * b.r * b.r, b.r * 2);
+      burstAt(b.x, surface(b.x));
+      return false;
+    }
+    return b.y < H + 40;
   });
   puffs.forEach(q => { q.vy += 600 * dt; q.x += q.vx * dt; q.y += q.vy * dt; q.life -= dt; });
   puffs = puffs.filter(q => q.life > 0);
 }
 
-function drawTargets() {
-  targets.forEach(c => {
-    const y = c.cy ?? c.y;
-    x.fillStyle = c.color;
-    circle(c.x, y, c.r);
-    circle(c.x - 13, y - 17, 7);
-    circle(c.x + 13, y - 17, 7);
-    x.fillStyle = '#fff';
-    circle(c.x - 7, y - 4, 6); circle(c.x + 7, y - 4, 6);
-    x.fillStyle = '#1a1a1a';
-    const look = Math.sign(c.v) * 2;
-    circle(c.x - 7 + look, y - 4, 3); circle(c.x + 7 + look, y - 4, 3);
-  });
-  puffs.forEach(q => { x.fillStyle = q.color; circle(q.x, q.y, q.r); });
-  x.fillStyle = '#ece9e2'; x.textAlign = 'center';
-  x.font = '22px Tahoma';
-  x.fillText('الإصابات: ' + score, W / 2, box.y + 70);
+function drawWar() {
+  x.strokeStyle = '#8ab4ff55'; x.setLineDash([8, 8]);
+  x.beginPath(); x.moveTo(box.x, sendLine()); x.lineTo(box.x + box.w, sendLine()); x.stroke();
+  x.setLineDash([]);
+
+  const px = meX(), py = meY();
+  x.fillStyle = '#ff8a65'; circle(px, py, 18);
+  x.fillStyle = '#fff'; circle(px - 6, py - 4, 5); circle(px + 6, py - 4, 5);
+  x.fillStyle = '#1a1a1a'; circle(px - 6, py - 5, 2.5); circle(px + 6, py - 5, 2.5);
+
+  incoming.forEach(drawBall);
+  x.fillStyle = '#eeeeec'; puffs.forEach(q => circle(q.x, q.y, q.r));
+
+  x.textAlign = 'center'; x.font = '20px Tahoma';
+  x.fillText('أنت: ' + '❤'.repeat(Math.max(0, hp)), W / 2, box.y + 55);
+  x.fillText('الخصم: ' + '❤'.repeat(Math.max(0, foe)), W / 2, box.y + 90);
 }
 
 function update(dt) {
-  updateTargets(dt);
+  updateWar(dt);
   time += dt;
   flakes.forEach((f, k) => {
     const old = f.y;
@@ -253,7 +329,7 @@ function draw() {
   x.quadraticCurveTo(box.x + box.w / 2, box.y - 3, box.x + 2, box.y + 9);
   x.fill();
 
-  drawTargets();
+  drawWar();
   (held ? [...balls, held] : balls).forEach(drawBall);
 
   x.fillStyle = '#ece9e2';
