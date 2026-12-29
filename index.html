@@ -17,7 +17,8 @@
 <canvas id="c"></canvas>
 <div id="stick"><div id="knob"></div></div>
 <div id="lobby">
-  <h1>حرب الثلج</h1>
+  <h1>🎉 حرب الثلج 2027 🎉</h1>
+  <p>كل عام وأنتم بخير، وسنة جديدة سعيدة</p>
   <button id="host">افتح غرفة</button>
   <input id="code" inputmode="numeric" maxlength="4" placeholder="كود الغرفة">
   <button id="join">ادخل الغرفة</button>
@@ -97,6 +98,7 @@ $('pic').onchange = e => {
 let wall = 70, gifts = [], giftTime = 6, aim = null, host = false;
 
 function start() {
+  confetti();
   wall = 70; gifts = []; giftTime = 6; aim = null;
   me = { x: 150, y: FLOOR, vy: 0, hp: 5, face: 1, walk: 0, arm: 0 };
   foe = { x: 850, y: FLOOR, vy: 0, hp: 5, face: -1, walk: 0, arm: 0 };
@@ -145,6 +147,7 @@ function hurt(p, dmg) {
 
 function end(won) {
   (won ? [523, 659, 784] : [400, 300, 200]).forEach((f, i) => tone(f, 0.3, 'square', i * 0.18, f));
+  if (won) confetti();
   finish(won ? 'فزت! 🎉' : 'خسرت 😅');
 }
 
@@ -169,7 +172,52 @@ function updateGifts(dt) {
   });
 }
 
+// احتفالات رأس السنة
+let sparks = [], fireTime = 1;
+const colors = ['#ff6b6b', '#ffd166', '#7ed6a5', '#8ab4ff', '#e58cff'];
+const pick = () => colors[Math.floor(rand(0, colors.length))];
+
+function firework() {
+  const fx = rand(150, 850), fy = rand(80, 220), color = pick();
+  for (let i = 0; i < 40; i++) {
+    const a = i / 40 * 6.28, v = rand(60, 170);
+    sparks.push({ x: fx, y: fy, vx: Math.cos(a) * v, vy: Math.sin(a) * v, color, life: rand(0.8, 1.4), r: 3 });
+  }
+  tone(rand(250, 500), 0.3, 'triangle');
+}
+
+function confetti() {
+  for (let i = 0; i < 150; i++) sparks.push({ x: rand(0, 1000), y: rand(-300, 0),
+    vx: rand(-30, 30), vy: rand(40, 120), color: pick(), life: rand(3, 6), r: rand(3, 6) });
+}
+
+function updateParty(dt) {
+  if ((fireTime -= dt) <= 0) { fireTime = rand(1.5, 3.5); firework(); }
+  sparks.forEach(s => { s.vy += 40 * dt; s.x += s.vx * dt; s.y += s.vy * dt; s.life -= dt; });
+  sparks = sparks.filter(s => s.life > 0);
+}
+
+function drawParty() {
+  sparks.forEach(s => { x.globalAlpha = Math.min(1, s.life); circle(s.x, s.y, s.r, s.color); });
+  x.globalAlpha = 1;
+  const left = new Date(2027, 0, 1) - Date.now();
+  let text = 'سنة جديدة سعيدة! 🎆';
+  if (left > 0) {
+    const h = Math.floor(left / 3600000), m = Math.floor(left / 60000) % 60, s = Math.floor(left / 1000) % 60;
+    text = `باقي على 2027: ${h} ساعة و ${m} دقيقة و ${s} ثانية`;
+  }
+  x.save();
+  x.textAlign = 'center'; x.direction = 'rtl';
+  x.shadowColor = '#ffd166'; x.shadowBlur = 25;
+  x.fillStyle = '#ffd166'; x.font = 'bold 72px Tahoma';
+  x.fillText('2027', 500, 170);
+  x.shadowBlur = 0; x.fillStyle = '#fff'; x.font = '22px Tahoma';
+  x.fillText(text, 500, 205);
+  x.restore();
+}
+
 function update(dt) {
+  updateParty(dt);
   flakes.forEach(f => { f.y += f.v * dt; if (f.y > 500) f.y = 0; });
   if (!playing) return;
   cool -= dt;
@@ -295,6 +343,7 @@ function draw() {
   x.fillStyle = snow;
   x.beginPath(); x.roundRect(0, FLOOR - 6, 1000, 90, 18); x.fill();
   if (wall > 0) { x.beginPath(); x.roundRect(478, FLOOR - wall, 44, wall + 6, Math.min(20, wall / 2)); x.fill(); }
+  drawParty();
   if (me) {
     [me, foe].forEach(p => shadow(p.x, 26, FLOOR - p.y));
     balls.forEach(b => shadow(b.x, 11, FLOOR - b.y));
