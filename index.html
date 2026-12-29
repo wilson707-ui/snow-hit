@@ -9,26 +9,44 @@
   canvas { display:block; width:100%; height:100%; touch-action:none; }
   #stick { position:fixed; bottom:20px; left:20px; width:120px; height:120px; border-radius:50%; background:#ffffff22; border:2px solid #ffffff44; touch-action:none; }
   #knob { position:absolute; left:33px; top:33px; width:52px; height:52px; border-radius:50%; background:#ffffffcc; box-shadow:0 4px 10px #0008; pointer-events:none; }
-  #lobby { position:fixed; inset:0; display:flex; flex-direction:column; gap:12px; align-items:center; justify-content:center; background:#1a1a1aee; text-align:center; }
-  #lobby button, #lobby input { font:inherit; padding:10px 22px; border-radius:12px; border:0; text-align:center; }
+  #lobby { position:fixed; inset:0; display:flex; overflow:auto; padding:12px; background:#0b1230cc; }
+  .card { margin:auto; width:min(340px,100%); box-sizing:border-box; display:flex; flex-direction:column; gap:10px; padding:20px; border-radius:22px; background:#1d2747; box-shadow:0 12px 40px #0009; text-align:center; }
+  .card h1 { margin:0; font-size:26px; color:#ffd166; }
+  .card p { margin:0; }
+  .card button, #code { font:inherit; padding:12px; border-radius:12px; border:0; text-align:center; }
+  #host, #join, #again { background:#ffd166; color:#14213d; font-weight:bold; }
+  .row { display:flex; gap:8px; }
+  .row input { flex:1; min-width:0; font-size:22px; letter-spacing:4px; }
+  details { font-size:15px; }
+  details label { display:block; margin-top:8px; }
+  #status { font-size:17px; min-height:24px; }
+  #room { font-size:44px; letter-spacing:8px; color:#ffd166; }
+  [hidden] { display:none !important; }
 </style>
 </head>
 <body>
 <canvas id="c"></canvas>
 <div id="stick"><div id="knob"></div></div>
-<div id="lobby">
-  <h1>🎉 حرب الثلج 2027 🎉</h1>
-  <p>كل عام وأنتم بخير، وسنة جديدة سعيدة</p>
-  <button id="host">افتح غرفة</button>
-  <input id="code" inputmode="numeric" maxlength="4" placeholder="كود الغرفة">
-  <button id="join">ادخل الغرفة</button>
-  <button id="solo">تدرب وحدك</button>
-  <button id="again" hidden>جولة جديدة</button>
-  <label>لون ملابسك <input type="color" id="color" value="#ff8a65"></label>
-  <label>صورة شخصيتك (اختياري) <input type="file" id="pic" accept="image/*"></label>
+<div id="lobby"><div class="card">
+  <h1>❄️ حرب الثلج 2027 ❄️</h1>
+  <p>سنة جديدة سعيدة 🎉</p>
+  <button id="host">➕ افتح غرفة</button>
+  <div class="row">
+    <input id="code" inputmode="numeric" maxlength="4" placeholder="الكود">
+    <button id="join">ادخل</button>
+  </div>
+  <div id="room" hidden></div>
+  <button id="share" hidden>📤 دز الرابط لصاحبك</button>
   <p id="status"></p>
-</div>
-<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+  <button id="solo">🤖 تدرب وحدك</button>
+  <button id="again" hidden>🔁 جولة جديدة</button>
+  <details>
+    <summary>🎨 شخصيتك</summary>
+    <label>اللون <input type="color" id="color" value="#ff8a65"></label>
+    <label>صورة <input type="file" id="pic" accept="image/*"></label>
+  </details>
+</div></div>
+<script src="https://cdn.jsdelivr.net/npm/mqtt@5.10.4/dist/mqtt.min.js"></script>
 <script>
 const $ = id => document.getElementById(id);
 const cv = $('c'), x = cv.getContext('2d');
@@ -109,7 +127,7 @@ function start() {
 function finish(text) {
   playing = false;
   $('lobby').style.display = 'flex';
-  ['host', 'join', 'code', 'solo'].forEach(id => $(id).hidden = true);
+  ['host', 'join', 'code', 'solo', 'room', 'share'].forEach(id => $(id).hidden = true);
   $('again').hidden = false;
   $('status').textContent = text;
 }
@@ -420,29 +438,88 @@ function setup(c) {
   });
 }
 
-function makePeer(id) {
-  if (typeof Peer === 'undefined') { $('status').textContent = 'ما تحملت مكتبة الاتصال، تأكد من النت'; return; }
-  peer?.destroy();
-  peer = new Peer(id);
-  peer.on('error', () => $('status').textContent = 'ما صار الاتصال، تأكد من الكود وحاول مرة ثانية');
-  return peer;
+// الاتصال عبر سيرفر وسيط: يشتغل حتى لو الشبكتين مختلفة
+let net, hello;
+const say = text => $('status').textContent = text;
+
+function disconnect() {
+  clearInterval(hello);
+  net?.end(true);
+  net = conn = null;
+}
+
+function connect(code, isHost) {
+  if (typeof mqtt === 'undefined') return say('ما تحملت مكتبة الاتصال، تأكد من النت');
+  disconnect();
+  host = isHost;
+  const id = Math.random().toString(36).slice(2), base = 'dream-snow/' + code + '/';
+  const out = base + (isHost ? 'h' : 'g'), inn = base + (isHost ? 'g' : 'h');
+  let other = null, last = 0, on = {};
+  say('دا يتصل...');
+  net = mqtt.connect('wss://broker.emqx.io:8084/mqtt', { clientId: 'snow' + id });
+  const raw = d => net.publish(out, JSON.stringify({ ...d, f: id }), { qos: d.type === 'pos' ? 0 : 1 });
+  const link = { open: false, send: raw, on: (name, fn) => on[name] = fn };
+
+  function opened(who) {
+    other = who; link.open = true; clearInterval(hello);
+    setup(link); on.open();
+  }
+
+  net.on('connect', () => net.subscribe(inn, { qos: 1 }, err => {
+    if (err) return say('ما صار الاتصال، حاول مرة ثانية');
+    if (link.open) return;
+    if (isHost) return say('دز الكود لصاحبك وانتظر');
+    let tries = 0;
+    clearInterval(hello);
+    hello = setInterval(() => {
+      raw({ type: 'hello' });
+      if (++tries > 10) say('ما لگيت الغرفة، تأكد من الكود');
+    }, 700);
+  }));
+  net.on('message', (topic, msg) => {
+    let d;
+    try { d = JSON.parse(msg); } catch { return; }
+    last = Date.now();
+    if (isHost && d.type === 'hello' && (!other || other === d.f)) {
+      raw({ type: 'welcome', to: d.f });
+      if (!other) opened(d.f);
+    } else if (!isHost && d.type === 'welcome' && d.to === id && !other) opened(d.f);
+    else if (d.f === other && d.type !== 'hello' && d.type !== 'welcome') on.data(d);
+  });
+  net.on('error', () => say('ما صار الاتصال، تأكد من النت'));
+
+  // إذا الطرف الثاني سكت مدة طويلة
+  const watch = setInterval(() => {
+    if (!net || conn !== link) { if (!net) clearInterval(watch); return; }
+    if (playing && Date.now() - last > 10000) {
+      clearInterval(watch); disconnect();
+      finish('انقطع الاتصال، حدّث الصفحة'); $('again').hidden = true;
+    }
+  }, 2000);
 }
 
 $('host').onclick = () => {
-  host = true;
   const code = String(Math.floor(rand(1000, 10000)));
-  if (!makePeer('dream-snow2-' + code)) return;
-  $('status').textContent = 'لحظة...';
-  peer.on('open', () => $('status').textContent = 'الكود: ' + code + ' (دزه لصاحبك وانتظر)');
-  peer.on('connection', c => { if (!conn || !conn.open) setup(c); });
+  $('room').textContent = code;
+  $('room').hidden = $('share').hidden = false;
+  connect(code, true);
 };
 $('join').onclick = () => {
-  host = false;
-  if (!makePeer()) return;
-  $('status').textContent = 'دا يتصل...';
-  peer.on('open', () => setup(peer.connect('dream-snow2-' + $('code').value.trim())));
+  const code = $('code').value.trim();
+  if (!/^\d{4}$/.test(code)) return say('اكتب الكود، أربع أرقام');
+  $('room').hidden = $('share').hidden = true;
+  connect(code, false);
 };
-$('solo').onclick = () => { peer?.destroy(); conn = null; solo = true; start(); };
+$('share').onclick = async () => {
+  const url = location.origin + location.pathname + '?room=' + $('room').textContent;
+  try {
+    if (navigator.share) await navigator.share({ title: 'حرب الثلج', url });
+    else { await navigator.clipboard.writeText(url); say('انتسخ الرابط'); }
+  } catch { say(url); }
+};
+const invited = globalThis.location && new URLSearchParams(location.search).get('room');
+if (invited) { $('code').value = invited; say('اضغط "ادخل" حتى تلعب'); }
+$('solo').onclick = () => { disconnect(); solo = true; start(); };
 $('again').onclick = () => { send({ type: 'again' }); start(); };
 
 function loop(now) {
